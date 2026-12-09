@@ -1,0 +1,123 @@
+# All credentials come from .env (copy .env.example). Nothing secret is committed.
+x-airflow-common: &airflow-common
+  build: .
+  env_file: .env
+  environment:
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/airflow_meta
+    SECURITY_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/security_logs
+    INCOMING_DIR: /opt/airflow/data/incoming
+    ARCHIVE_DIR: /opt/airflow/data/archive
+    PYTHONPATH: /opt/airflow/src:/opt/airflow/scripts
+  volumes:
+    - ./dags:/opt/airflow/dags
+    - ./src:/opt/airflow/src
+    - ./scripts:/opt/airflow/scripts
+    - ./data:/opt/airflow/data
+    - airflow_logs:/opt/airflow/logs
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: security_logs
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD}
+    ports:
+      - "127.0.0.1:5432:5432"   # local only
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres-init.sh:/docker-entrypoint-initdb.d/init.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d security_logs"]
+      interval: 5s
+      retries: 10
+
+  airflow-init:
+    <<: *airflow-common
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        airflow db migrate &&
+        airflow users create --username "$${AIRFLOW_ADMIN_USER}" --password "$${AIRFLOW_ADMIN_PASSWORD}" \
+          --firstname Admin --lastname User --role Admin --email admin@example.com || true &&
+        python -m secpipe init-db
+
+  airflow-webserver:
+    <<: *airflow-common
+    command: webserver
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-scheduler:
+    <<: *airflow-common
+    command: scheduler
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    environment:
+      SECURITY_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/security_logs
+      API_KEYS: ${API_KEYS}
+      BRUTE_FORCE_THRESHOLD: ${BRUTE_FORCE_THRESHOLD:-5}
+      BRUTE_FORCE_WINDOW_MINUTES: ${BRUTE_FORCE_WINDOW_MINUTES:-5}
+      DETECTION_LOOKBACK_HOURS: ${DETECTION_LOOKBACK_HOURS:-24}
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  equipment-sim:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    command: ["python", "-m", "secpipe.equipment", "sim", "--port", "5000", "--repeat-every", "300"]
+
+  equipment-host:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    command: ["python", "-m", "secpipe.equipment", "host", "--address", "equipment-sim", "--port", "5000", "--equipment-id", "ETCH-01"]
+    environment:
+      SECURITY_DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/security_logs
+      EQUIPMENT_ALARM_STORM_THRESHOLD: ${EQUIPMENT_ALARM_STORM_THRESHOLD:-3}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      equipment-sim:
+        condition: service_started
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+      GRAFANA_DB_PASSWORD: ${GRAFANA_DB_PASSWORD}
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:
+  grafana_data:
+  airflow_logs:

@@ -1,0 +1,14 @@
+apiVersion: 1
+datasources:
+  - name: security_logs
+    uid: secpipe-pg
+    type: grafana-postgresql-datasource
+    url: postgres:5432
+    user: grafana_reader          # read-only role created by docker/postgres-init.sh
+    jsonData:
+      database: security_logs
+      sslmode: disable
+      postgresVersion: 1600
+    secureJsonData:
+      password: ${GRAFANA_DB_PASSWORD}
+    isDefault: true

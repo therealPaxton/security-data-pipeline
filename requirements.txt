@@ -1,0 +1,3 @@
+# Ranges stay compatible with the constraints of the apache/airflow:2.9.3 image.
+psycopg2-binary>=2.9.9,<3
+requests>=2.31,<3
