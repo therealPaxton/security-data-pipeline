@@ -48,8 +48,11 @@ services:
       - -c
       - |
         airflow db migrate &&
-        airflow users create --username "$${AIRFLOW_ADMIN_USER}" --password "$${AIRFLOW_ADMIN_PASSWORD}" \
-          --firstname Admin --lastname User --role Admin --email admin@example.com || true &&
+        # Re-create the admin on every start, so the login always matches .env. "--password=" keeps
+        # a password that starts with "-" from being read as an option (which silently created no user).
+        (airflow users delete --username "$${AIRFLOW_ADMIN_USER}" > /dev/null 2>&1 || true) &&
+        airflow users create --username "$${AIRFLOW_ADMIN_USER}" --password="$${AIRFLOW_ADMIN_PASSWORD}" \
+          --firstname Admin --lastname User --role Admin --email admin@example.com &&
         python -m secpipe init-db
 
   airflow-webserver:
