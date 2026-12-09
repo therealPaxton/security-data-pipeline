@@ -88,6 +88,7 @@ services:
       context: .
       dockerfile: Dockerfile.api
     command: ["python", "-m", "secpipe.equipment", "sim", "--port", "5000", "--repeat-every", "300"]
+    restart: unless-stopped
     # The image's HEALTHCHECK probes the API on :8000, which the simulator does not serve. A TCP probe of
     # :5000 does not work either: the simulator takes one HSMS session at a time and refuses other
     # connections while the host is connected (and a probe could steal the session while it is not).
@@ -99,6 +100,8 @@ services:
       context: .
       dockerfile: Dockerfile.api
     command: ["python", "-m", "secpipe.equipment", "host", "--address", "equipment-sim", "--port", "5000", "--equipment-id", "ETCH-01"]
+    # The host exits when the HSMS link drops; Docker restarts it with a clean session.
+    restart: unless-stopped
     # The host only makes outgoing connections, so the API's :8000 health check does not apply.
     healthcheck:
       disable: true

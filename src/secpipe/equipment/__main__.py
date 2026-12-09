@@ -11,7 +11,7 @@ import logging
 import os
 import signal
 import threading
-import time
+import time  # noqa: F401  (used by the sim branch)
 
 
 def main() -> None:
@@ -58,19 +58,19 @@ def main() -> None:
         sink = DbSink(os.environ["SECURITY_DATABASE_URL"],
                       storm_threshold=int(os.getenv("EQUIPMENT_ALARM_STORM_THRESHOLD", "3")))
         host_ = EquipmentHost(args.equipment_id, args.address, args.port, sink)
-        while not stop.is_set():
-            try:
-                host_.start(timeout_s=30)
-                break
-            except TimeoutError as exc:
-                logging.warning("%s; retrying", exc)
+        lost = False
         try:
-            stop.wait()
+            lost = host_.supervise(stop)
         except KeyboardInterrupt:
             pass
         finally:
-            host_.stop()
             sink.close()
+        if lost:
+            # Exit at once with an error: Docker (restart: unless-stopped) starts a clean host.
+            # Skip disable(): on a dropped link it can hang, and the process is going away anyway.
+            logging.shutdown()
+            os._exit(1)
+        host_.stop()
 
 
 if __name__ == "__main__":

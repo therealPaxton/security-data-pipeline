@@ -6,6 +6,14 @@ Flow:
   3. For every S5F1 alarm and S6F11 event report, build an EquipmentEvent and hand it
      to a sink. DbSink stores it and, for a new alarm, runs alarm detection at once.
 
+  4. supervise() watches the HSMS link. When it drops (the tool restarts, the network
+     blips), it returns and the process exits, so Docker restarts the host with a clean
+     session that runs steps 1-2 again. Recovering in-process is not reliable with
+     secsgem 0.3: the old handler keeps GEM state COMMUNICATING (the next handshake
+     raises WrongSourceStateError), its disable() can hang, and its connection thread
+     can reconnect and take the tool's only HSMS session. A restarted tool has also
+     forgotten which alarms were enabled, so without a fresh setup alarms are lost.
+
 Run it with:  python -m secpipe.equipment host --address 127.0.0.1 --port 5000
 """
 
@@ -21,6 +29,7 @@ import secsgem.common
 import secsgem.gem
 import secsgem.hsms
 from psycopg2.extras import Json
+from secsgem.hsms.connection_state_machine import ConnectionState
 
 from .. import db, detection
 from . import catalog
@@ -40,6 +49,7 @@ class EquipmentHost:
     def __init__(self, equipment_id: str, address: str, port: int, sink: Sink, device_id: int = 0):
         self.equipment_id = equipment_id
         self.sink = sink
+        self.ready = threading.Event()  # set once alarms are enabled and events subscribed
         settings = secsgem.hsms.HsmsSettings(
             address=address, port=port, session_id=device_id,
             connect_mode=secsgem.hsms.HsmsConnectMode.ACTIVE,
@@ -48,6 +58,10 @@ class EquipmentHost:
         self.handler = secsgem.gem.GemHostHandler(settings)
         self.handler.events.alarm_received += self._on_alarm
         self.handler.events.collection_event_received += self._on_event
+
+    def link_up(self) -> bool:
+        """True while the HSMS connection is selected (the GEM state is not reliable here)."""
+        return self.handler.protocol.connection_state.current == ConnectionState.CONNECTED_SELECTED
 
     def start(self, timeout_s: float = 30) -> None:
         self.handler.enable()
@@ -65,6 +79,30 @@ class EquipmentHost:
         from .simulator import safe_disable  # same secsgem shutdown race applies to the host
 
         safe_disable(self.handler)
+
+    def supervise(self, stop: threading.Event, poll_s: float = 1.0, timeout_s: float = 30) -> bool:
+        """Connect, then watch the link until `stop` is set.
+
+        Returns True if the link was lost (the caller should exit and be restarted),
+        False if `stop` was set.
+        """
+        while not stop.is_set():
+            try:
+                self.start(timeout_s)
+                self.ready.set()
+                break
+            except TimeoutError as exc:  # the tool is not reachable yet
+                log.warning("%s; retrying", exc)
+            except Exception:  # the link failed half-way through setup: start over cleanly
+                log.exception("%s: setup failed; exiting so the host restarts with a clean session",
+                              self.equipment_id)
+                return True
+        while not stop.wait(poll_s):
+            if not self.link_up():
+                log.error("%s: HSMS link lost; exiting so the host restarts with a clean session",
+                          self.equipment_id)
+                return True
+        return False
 
     # secsgem calls these on its own threads -------------------------------------------
 

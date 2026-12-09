@@ -121,7 +121,8 @@ the hourly pipeline runs it again; both upsert, so they never duplicate an alert
 
 **Simulation tests** (`tests/test_equipment_simulation.py`) start the simulated tool and the host on a
 free localhost port and exchange real HSMS messages. One test checks the protocol layer alone (no
-database); the other runs the whole chain into PostgreSQL and checks the alerts.
+database), one runs the whole chain into PostgreSQL and checks the alerts, and one kills the tool
+process and checks that the host process exits so it can be restarted (see below).
 
 Run it locally:
 
@@ -134,6 +135,14 @@ PYTHONPATH=src SECURITY_DATABASE_URL=postgresql://... \
 
 With Docker, `make up` starts `equipment-sim` and `equipment-host` too; alerts appear in the API and
 the Grafana panel **Equipment alarms (SECS/GEM)**.
+
+**When the tool restarts, the host restarts too.** Testing in Docker showed that after a tool restart
+secsgem 0.3 keeps the host's GEM state at COMMUNICATING, so the next handshake raises
+`WrongSourceStateError`, and the restarted tool never gets its alarms re-enabled: alarms were silently
+lost. Rebuilding the handler in-process was not reliable either (the old one's `disable()` can hang and
+its thread can reconnect and take the tool's only HSMS session). So the host watches the HSMS link and,
+when it drops, exits with code 1; Docker (`restart: unless-stopped`) starts a clean host that enables
+the alarms and subscribes to the events again.
 
 Known issue: secsgem 0.3 can hang in `disable()` if the peer disconnects while it restarts its listener.
 `safe_disable()` runs shutdown on a daemon thread with a timeout so the process still exits.
@@ -232,7 +241,7 @@ pytest                                    # unit tests only
 TEST_DATABASE_URL=postgresql://... pytest # + integration tests on a real Postgres
 ```
 
-63 tests, 82% line coverage (`pytest --cov=secpipe`, also reported in CI). Unit tests cover the parsers, the connection pool under bursts, the triage state machine, cursors, API-key handling, ALCD decoding, and the
+65 tests, 82% line coverage (`pytest --cov=secpipe`, also reported in CI). Unit tests cover the parsers, the connection pool under bursts, the triage state machine, cursors, API-key handling, ALCD decoding, and the
 threat-intel fallbacks (HTTP is faked). Integration tests run on a real Postgres. They cover the SQL
 detection rules, idempotent ingestion, and the HTTP API end to end through FastAPI's TestClient: auth,
 filters, pagination over every page, triage transitions with the audit trail, the upload limit, and

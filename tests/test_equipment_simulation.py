@@ -5,11 +5,15 @@ runs the whole chain into PostgreSQL and checks the alerts (needs TEST_DATABASE_
 """
 
 import logging
+import os
 import socket
+import subprocess
+import sys
 import threading
 import time
 from collections import Counter
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import psycopg2
 import pytest
@@ -116,3 +120,56 @@ def test_end_to_end_alarm_detection(tool, pg, pg_url):
     with pg.cursor() as cur:
         cur.execute("SELECT count(*) FROM alerts WHERE alert_type = 'equipment_alarm'")
         assert cur.fetchone()[0] == 2
+
+
+def test_host_process_exits_when_the_tool_goes_away(pg_url):
+    """When the tool goes away, the host process exits with code 1 within seconds.
+
+    Docker (restart: unless-stopped) then starts a clean host, which re-enables the alarms
+    on the restarted tool. Recovering in-process left the old handler's GEM state at
+    COMMUNICATING and its threads able to take the tool's only HSMS session.
+    Both sides run as real processes, and the tool is killed as a real tool restart would be.
+    """
+    port = free_port()
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[1] / "src"),
+           "SECURITY_DATABASE_URL": pg_url}
+    tool = subprocess.Popen([sys.executable, "-m", "secpipe.equipment", "sim", "--port", str(port),
+                             "--repeat-every", "0"], env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    host = subprocess.Popen([sys.executable, "-m", "secpipe.equipment", "host", "--address", "127.0.0.1",
+                             "--port", str(port)], env=env,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    ready = threading.Event()
+
+    def watch_log():
+        for line in host.stderr:
+            if "communicating," in line:  # "ETCH-01: communicating, 4 alarms enabled, ..."
+                ready.set()
+
+    threading.Thread(target=watch_log, daemon=True).start()
+    try:
+        assert ready.wait(timeout=40)
+        assert host.poll() is None  # link up: the host keeps running
+        tool.kill()
+        tool.wait(timeout=10)
+        assert host.wait(timeout=15) == 1
+    finally:
+        for proc in (tool, host):
+            if proc.poll() is None:
+                proc.kill()
+
+
+def test_supervise_returns_false_when_asked_to_stop(tool):
+    _, port = tool
+    host = EquipmentHost("ETCH-01", "127.0.0.1", port, lambda event: None)
+    stop, result = threading.Event(), {}
+    supervisor = threading.Thread(target=lambda: result.update(lost=host.supervise(stop, poll_s=0.2)),
+                                  daemon=True)
+    supervisor.start()
+    try:
+        assert host.ready.wait(timeout=30)
+        stop.set()
+        supervisor.join(timeout=10)
+        assert result == {"lost": False}
+    finally:
+        host.stop()
