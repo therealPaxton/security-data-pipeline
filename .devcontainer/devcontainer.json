@@ -2,7 +2,9 @@
   // Open this repo in GitHub Codespaces (Code > Codespaces > Create codespace)
   // and the whole stack starts in the cloud: nothing to install locally.
   "name": "security-data-pipeline",
-  "image": "mcr.microsoft.com/devcontainers/python:3.12",
+  // Pinned to Debian bookworm: the docker-in-docker feature does not support trixie
+  // (the moby packages are not available there), which the plain 3.12 tag now uses.
+  "image": "mcr.microsoft.com/devcontainers/python:3.12-bookworm",
   "features": {
     "ghcr.io/devcontainers/features/docker-in-docker:2": {}
   },
