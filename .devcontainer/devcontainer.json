@@ -1,0 +1,24 @@
+{
+  // Open this repo in GitHub Codespaces (Code > Codespaces > Create codespace)
+  // and the whole stack starts in the cloud: nothing to install locally.
+  "name": "security-data-pipeline",
+  "image": "mcr.microsoft.com/devcontainers/python:3.12",
+  "features": {
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {}
+  },
+  // Airflow, Postgres, Grafana and the API together need about 6 GB of memory.
+  "hostRequirements": { "cpus": 4, "memory": "8gb" },
+  "forwardPorts": [8000, 8080, 3000],
+  "portsAttributes": {
+    "8000": { "label": "API docs (/docs)", "onAutoForward": "notify" },
+    "8080": { "label": "Airflow", "onAutoForward": "notify" },
+    "3000": { "label": "Grafana", "onAutoForward": "notify" }
+  },
+  // First start: create .env with random passwords, install dev tools for tests.
+  "postCreateCommand": "bash .devcontainer/setup.sh",
+  // Every start: bring the stack up (the first build takes a few minutes).
+  "postStartCommand": "docker compose up -d --build",
+  "customizations": {
+    "vscode": { "extensions": ["ms-python.python", "charliermarsh.ruff"] }
+  }
+}

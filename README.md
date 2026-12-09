@@ -1,6 +1,7 @@
 # Security Alert Platform: Detection Pipeline, Equipment Integration + Triage API
 
 ![CI](https://github.com/therealPaxton/security-data-pipeline/actions/workflows/ci.yml/badge.svg)
+[![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/therealPaxton/security-data-pipeline)
 
 A backend system that turns raw security logs into alerts that analysts can work on.
 
@@ -195,7 +196,11 @@ PYTHONPATH=src python scripts/benchmark.py --out docs/benchmark.md   # drops and
 
 ## Quick start
 
-Requirements: Docker with Compose v2.
+**In the browser (no install):** click *Open in GitHub Codespaces* above. The codespace creates `.env`
+with random passwords (`cat .env` shows them) and starts the stack; open the forwarded ports from the
+**Ports** tab. A 4-core codespace uses the free monthly quota at 4 core-hours per hour, so stop it when done.
+
+**On your machine:** requirements: Docker with Compose v2.
 
 ```bash
 make setup     # creates .env from .env.example: set the passwords and API_KEYS
