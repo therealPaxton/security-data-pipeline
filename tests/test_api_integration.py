@@ -207,3 +207,22 @@ def test_pool_and_ingest_metrics(seeded):
 
 def test_metrics_need_no_api_key(client):
     assert client.get("/metrics").status_code == 200
+
+
+def test_livez_does_not_need_the_database(pg_url):
+    """Liveness must stay up during a DB outage, or Kubernetes restarts healthy pods in a loop."""
+    from secpipe.api.pool import PoolTimeout
+
+    settings = Settings(
+        database_url=pg_url, abuseipdb_api_key=None, enable_ip_api_fallback=False,
+        brute_force_threshold=5, brute_force_window_minutes=5, lookback_hours=24,
+        reputation_ttl_hours=24, incoming_dir=Path("unused"), archive_dir=Path("unused"),
+    )
+    app = create_app(settings, ApiKeyStore(f"alice:{KEY}"))
+    with TestClient(app) as c:
+        def no_connection():
+            raise PoolTimeout("database down")
+
+        app.state.pool.getconn = no_connection  # every DB access now fails
+        assert c.get("/livez").status_code == 200
+        assert c.get("/health").status_code == 503

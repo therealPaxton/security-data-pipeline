@@ -1,0 +1,12 @@
+# kubectl apply -k k8s/   (deploy.sh also creates the Secret and the Prometheus ConfigMap)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: secpipe
+resources:
+  - namespace.yaml
+  - postgres.yaml
+  - api.yaml
+  - prometheus.yaml
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: secpipe

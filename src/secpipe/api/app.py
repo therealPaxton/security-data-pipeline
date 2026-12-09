@@ -93,6 +93,12 @@ def create_app(settings: Settings | None = None, keys: ApiKeyStore | None = None
         """Prometheus scrape target. No API key: keep it on an internal network (see README)."""
         return metrics.response()
 
+    @app.get("/livez", tags=["ops"])
+    def livez() -> dict:
+        """Liveness: the process is up. Does not touch the database, so a database outage
+        makes pods unready (see /health) instead of getting them restarted in a loop."""
+        return {"status": "alive"}
+
     @app.get("/health", tags=["ops"])
     def health(conn: Conn) -> dict:
         with conn.cursor() as cur:

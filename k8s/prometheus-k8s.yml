@@ -1,0 +1,22 @@
+# Prometheus config for Kubernetes: discovers every pod behind the api Service and scrapes each
+# one, so each pod's in-memory counters are its own time series (sum() in the rules adds them up).
+# The SLO rules are the same file Docker Compose uses (prometheus/slo_rules.yml).
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/slo_rules.yml
+
+scrape_configs:
+  - job_name: api
+    metrics_path: /metrics
+    kubernetes_sd_configs:
+      - role: endpoints
+        namespaces: {names: [secpipe]}
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_service_name, __meta_kubernetes_endpoint_port_name]
+        regex: api;http
+        action: keep
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod

@@ -66,7 +66,19 @@ tests:
       - eval_time: 4m
         alertname: ApiDown
         exp_alerts:
-          - exp_labels: {severity: page, job: api, instance: "api:8000"}
+          - exp_labels: {severity: page}
             exp_annotations:
-              summary: "Prometheus cannot scrape the API"
+              summary: "Prometheus cannot scrape any API instance"
               runbook: "docs/runbook.md#api-is-down"
+
+  # Two pods, one down: the other still serves, so no page.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="api", pod="api-a"}'
+        values: '1 0 0 0 0 0'
+      - series: 'up{job="api", pod="api-b"}'
+        values: '1 1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ApiDown
+        exp_alerts: []

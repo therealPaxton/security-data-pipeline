@@ -80,12 +80,14 @@ groups:
 
   - name: api-health
     rules:
+      # No API instance answers. One pod of several being down is not a page: the Service
+      # routes around it, and the SLO alerts catch any effect on users.
       - alert: ApiDown
-        expr: up{job="api"} == 0
+        expr: sum(up{job="api"}) == 0 or absent(up{job="api"})
         for: 2m
         labels: {severity: page}
         annotations:
-          summary: "Prometheus cannot scrape the API"
+          summary: "Prometheus cannot scrape any API instance"
           runbook: "docs/runbook.md#api-is-down"
       - alert: DbPoolExhausted
         expr: increase(db_pool_timeouts_total[5m]) > 0

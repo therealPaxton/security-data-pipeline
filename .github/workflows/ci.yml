@@ -43,3 +43,61 @@ jobs:
             | tar -xz --strip-components=1 -C /usr/local/bin "prometheus-${PROM_VERSION}.linux-amd64/promtool"
       - run: promtool check rules prometheus/slo_rules.yml
       - run: promtool test rules prometheus/slo_rules_test.yml
+
+  kubernetes:
+    # Deploys the API, PostgreSQL and Prometheus to a throwaway kind cluster, then checks the
+    # deployment end to end, including a rolling restart while traffic is flowing.
+    runs-on: ubuntu-latest
+    env:
+      KIND_VERSION: v0.24.0
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: pip install httpx
+      - name: Create kind cluster
+        run: |
+          curl -sSfLo kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          chmod +x kind && sudo mv kind /usr/local/bin/kind
+          kind create cluster --name secpipe --wait 120s
+          kubectl version
+      - name: Deploy
+        run: KIND_CLUSTER=secpipe k8s/deploy.sh
+      - name: Smoke test
+        run: |
+          kubectl -n secpipe port-forward svc/api 8000:8000 > /tmp/pf-api.log 2>&1 &
+          kubectl -n secpipe port-forward svc/prometheus 9090:9090 > /tmp/pf-prom.log 2>&1 &
+          sleep 5
+          export API_KEY="$(kubectl -n secpipe get secret secpipe-secrets -o jsonpath='{.data.API_KEYS}' | base64 -d | cut -d: -f2)"
+          python scripts/k8s_smoke_test.py
+      - name: Rolling restart under traffic loses no requests
+        run: |
+          # A probe pod inside the cluster calls the Service every 0.2 s for 60 s.
+          kubectl -n secpipe run probe --image=curlimages/curl:8.10.1 --restart=Never --command -- \
+            sh -c 'ok=0; fail=0; i=0; while [ $i -lt 300 ]; do
+                     if curl -sf -m 2 http://api:8000/health > /dev/null; then ok=$((ok+1)); else fail=$((fail+1)); fi
+                     i=$((i+1)); sleep 0.2; done; echo "ok=$ok fail=$fail"'
+          kubectl -n secpipe wait --for=condition=Ready pod/probe --timeout=60s
+          sleep 5
+          kubectl -n secpipe rollout restart deployment/api
+          kubectl -n secpipe rollout status deployment/api --timeout=180s
+          kubectl -n secpipe wait --for=jsonpath='{.status.phase}'=Succeeded pod/probe --timeout=120s
+          result="$(kubectl -n secpipe logs probe)"; echo "$result"
+          case "$result" in *"fail=0"*) echo "PASS no failed requests during the rollout";; *) exit 1;; esac
+      - name: Pod deleted -> replaced, Service keeps answering
+        run: |
+          victim="$(kubectl -n secpipe get pods -l app=api -o jsonpath='{.items[0].metadata.name}')"
+          kubectl -n secpipe delete pod "$victim" --wait=false
+          kubectl -n secpipe wait --for=condition=Available deployment/api --timeout=120s
+          kubectl -n secpipe rollout status deployment/api --timeout=120s
+          ready="$(kubectl -n secpipe get deployment api -o jsonpath='{.status.readyReplicas}')"
+          echo "ready replicas: $ready"; [ "$ready" = "2" ]
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          kubectl -n secpipe get all,pvc,events --sort-by=.metadata.creationTimestamp || true
+          kubectl -n secpipe describe pods || true
+          kubectl -n secpipe logs -l app=api --tail=100 --prefix || true
+          kubectl -n secpipe logs -l app=prometheus --tail=50 || true
+          cat /tmp/pf-*.log || true
