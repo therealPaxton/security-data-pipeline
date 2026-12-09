@@ -30,3 +30,16 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: ruff check .
       - run: pytest -v --cov=secpipe --cov-report=term
+
+  prometheus-rules:
+    runs-on: ubuntu-latest
+    env:
+      PROM_VERSION: "2.54.1"   # same as the prom/prometheus image in docker-compose.yml
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install promtool
+        run: |
+          curl -sSfL "https://github.com/prometheus/prometheus/releases/download/v${PROM_VERSION}/prometheus-${PROM_VERSION}.linux-amd64.tar.gz" \
+            | tar -xz --strip-components=1 -C /usr/local/bin "prometheus-${PROM_VERSION}.linux-amd64/promtool"
+      - run: promtool check rules prometheus/slo_rules.yml
+      - run: promtool test rules prometheus/slo_rules_test.yml

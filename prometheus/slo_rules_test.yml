@@ -1,0 +1,72 @@
+# promtool test rules prometheus/slo_rules_test.yml   (run in CI)
+rule_files:
+  - slo_rules.yml
+evaluation_interval: 1m
+
+tests:
+  # 5% of requests fail for 70 minutes: far above the 1.44% fast-burn threshold.
+  - interval: 1m
+    input_series:
+      - series: 'http_requests_total{route="/v1/alerts", method="GET", status="200"}'
+        values: '0+95x70'
+      - series: 'http_requests_total{route="/v1/alerts", method="GET", status="500"}'
+        values: '0+5x70'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: ApiAvailabilityFastBurn
+        exp_alerts:
+          - exp_labels: {severity: page}
+            exp_annotations:
+              summary: "API is failing 5% of requests (1h)"
+              runbook: "docs/runbook.md#api-returns-5xx"
+
+  # 0.1% of requests fail: inside the 99.9% budget, so nothing fires.
+  - interval: 1m
+    input_series:
+      - series: 'http_requests_total{route="/v1/alerts", method="GET", status="200"}'
+        values: '0+999x70'
+      - series: 'http_requests_total{route="/v1/alerts", method="GET", status="500"}'
+        values: '0+1x70'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: ApiAvailabilityFastBurn
+        exp_alerts: []
+
+  # Every GET /v1/alerts takes over 200 ms (all land above the 0.2 bucket).
+  - interval: 1m
+    input_series:
+      - series: 'http_request_duration_seconds_bucket{route="/v1/alerts", method="GET", le="0.2"}'
+        values: '0+0x70'
+      - series: 'http_request_duration_seconds_count{route="/v1/alerts", method="GET"}'
+        values: '0+100x70'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: ApiLatencyFastBurn
+        exp_alerts:
+          - exp_labels: {severity: page}
+            exp_annotations:
+              summary: "100% of GET /v1/alerts slower than 200 ms (1h)"
+              runbook: "docs/runbook.md#api-is-slow"
+
+  # The pool turned 3 requests away; the scrape target went down.
+  - interval: 1m
+    input_series:
+      - series: 'db_pool_timeouts_total'
+        values: '0 0 0 3 3 3'
+      - series: 'up{job="api", instance="api:8000"}'
+        values: '1 0 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: DbPoolExhausted
+        exp_alerts:
+          - exp_labels: {severity: ticket}
+            exp_annotations:
+              summary: "3 requests got 503 because no DB connection freed up (5m)"
+              runbook: "docs/runbook.md#api-returns-503-pool-exhausted"
+      - eval_time: 4m
+        alertname: ApiDown
+        exp_alerts:
+          - exp_labels: {severity: page, job: api, instance: "api:8000"}
+            exp_annotations:
+              summary: "Prometheus cannot scrape the API"
+              runbook: "docs/runbook.md#api-is-down"

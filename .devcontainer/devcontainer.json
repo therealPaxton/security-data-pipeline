@@ -10,11 +10,12 @@
   },
   // Airflow, Postgres, Grafana and the API together need about 6 GB of memory.
   "hostRequirements": { "cpus": 4, "memory": "8gb" },
-  "forwardPorts": [8000, 8080, 3000],
+  "forwardPorts": [8000, 8080, 3000, 9090],
   "portsAttributes": {
     "8000": { "label": "API docs (/docs)", "onAutoForward": "notify" },
     "8080": { "label": "Airflow", "onAutoForward": "notify" },
-    "3000": { "label": "Grafana", "onAutoForward": "notify" }
+    "3000": { "label": "Grafana", "onAutoForward": "notify" },
+    "9090": { "label": "Prometheus", "onAutoForward": "silent" }
   },
   // First start: create .env with random passwords, install dev tools for tests.
   "postCreateCommand": "bash .devcontainer/setup.sh",

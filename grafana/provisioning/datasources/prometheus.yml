@@ -1,0 +1,8 @@
+apiVersion: 1
+datasources:
+  - name: prometheus
+    uid: secpipe-prom
+    type: prometheus
+    url: http://prometheus:9090
+    jsonData:
+      timeInterval: 15s   # matches the scrape interval

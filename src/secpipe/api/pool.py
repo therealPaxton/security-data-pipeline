@@ -14,6 +14,7 @@ which the API turns into 503 + Retry-After so clients back off and retry.
 from __future__ import annotations
 
 import threading
+import time
 
 from psycopg2.extensions import connection as PgConnection
 from psycopg2.pool import ThreadedConnectionPool
@@ -27,22 +28,34 @@ class BlockingPool:
     def __init__(self, minconn: int, maxconn: int, dsn: str, timeout: float = 5.0, pool=None):
         self._pool = pool if pool is not None else ThreadedConnectionPool(minconn, maxconn, dsn)
         self._slots = threading.BoundedSemaphore(maxconn)
+        self._lock = threading.Lock()
         self.maxconn = maxconn
         self.timeout = timeout
+        self.in_use = 0
+        self.observe_wait = None  # optional callback(seconds), set by the metrics module
 
     def getconn(self) -> PgConnection:
-        if not self._slots.acquire(timeout=self.timeout):
+        start = time.perf_counter()
+        acquired = self._slots.acquire(timeout=self.timeout)
+        if self.observe_wait is not None:
+            self.observe_wait(time.perf_counter() - start)
+        if not acquired:
             raise PoolTimeout(f"no database connection free within {self.timeout:g}s")
         try:
-            return self._pool.getconn()
+            conn = self._pool.getconn()
         except Exception:
             self._slots.release()
             raise
+        with self._lock:
+            self.in_use += 1
+        return conn
 
     def putconn(self, conn: PgConnection) -> None:
         try:
             self._pool.putconn(conn)
         finally:
+            with self._lock:
+                self.in_use -= 1
             self._slots.release()
 
     def closeall(self) -> None:

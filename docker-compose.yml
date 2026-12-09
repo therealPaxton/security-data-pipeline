@@ -120,6 +120,20 @@ services:
       equipment-sim:
         condition: service_started
 
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=30d   # the SLO window
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/slo_rules.yml:/etc/prometheus/slo_rules.yml:ro
+      - prometheus_data:/prometheus
+    depends_on:
+      - api
+
   grafana:
     image: grafana/grafana:11.2.0
     environment:
@@ -137,6 +151,7 @@ services:
         condition: service_completed_successfully
 
 volumes:
+  prometheus_data:
   pgdata:
   grafana_data:
   airflow_logs:

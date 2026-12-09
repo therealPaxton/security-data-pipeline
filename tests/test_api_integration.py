@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from generate_sample_logs import build_auth_lines, build_falco_lines
+from prometheus_client.parser import text_string_to_metric_families
 
 from secpipe.api.app import create_app
 from secpipe.api.auth import ApiKeyStore
@@ -150,3 +151,59 @@ def test_since_filter(seeded):
     client, _, _ = seeded
     future = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
     assert client.get("/v1/alerts", params={"since": future}, headers=AUTH).json()["items"] == []
+
+
+# ---- GET /metrics: Prometheus exposition of traffic, latency, pool and ingest metrics
+
+
+def samples(client):
+    r = client.get("/metrics")
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/plain")
+    out = {}
+    for family in text_string_to_metric_families(r.text):
+        for s in family.samples:
+            out[(s.name, tuple(sorted(s.labels.items())))] = s.value
+    return out
+
+
+def value(metrics, name, **labels):
+    return metrics.get((name, tuple(sorted(labels.items()))), 0.0)
+
+
+def test_requests_are_counted_by_route_template_and_status(seeded):
+    client, _, _ = seeded
+    alert_id = client.get("/v1/alerts", headers=AUTH).json()["items"][0]["alert_id"]
+    client.get(f"/v1/alerts/{alert_id}", headers=AUTH)
+    client.get("/v1/alerts/999999", headers=AUTH)   # 404
+    client.get("/v1/alerts")                        # 401, no key
+    m = samples(client)
+
+    # One label value per route template, not per alert id: label cardinality stays bounded.
+    assert value(m, "http_requests_total", method="GET", route="/v1/alerts/{alert_id}", status="200") == 1
+    assert value(m, "http_requests_total", method="GET", route="/v1/alerts/{alert_id}", status="404") == 1
+    assert value(m, "http_requests_total", method="GET", route="/v1/alerts", status="401") == 1
+    routes = {dict(labels).get("route") for _, labels in m}
+    assert f"/v1/alerts/{alert_id}" not in routes and "/v1/alerts/999999" not in routes
+    assert value(m, "http_request_duration_seconds_count", method="GET", route="/v1/alerts/{alert_id}") == 2
+
+
+def test_unknown_paths_share_one_label(client):
+    for i in range(5):
+        client.get(f"/random-{i}")
+    m = samples(client)
+    assert value(m, "http_requests_total", method="GET", route="unmatched", status="404") == 5
+
+
+def test_pool_and_ingest_metrics(seeded):
+    client, ingest, _ = seeded
+    m = samples(client)
+    assert value(m, "db_pool_size") == 10
+    assert value(m, "db_pool_in_use") == 0            # every connection was returned
+    assert value(m, "db_pool_wait_seconds_count") > 0  # each request recorded its wait
+    assert value(m, "db_pool_timeouts_total") == 0
+    assert value(m, "ingested_events_total", kind="auth-log", outcome="parsed") == ingest["parsed"]
+
+
+def test_metrics_need_no_api_key(client):
+    assert client.get("/metrics").status_code == 200

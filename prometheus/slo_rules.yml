@@ -1,0 +1,95 @@
+# SLOs for the triage API (definitions and reasoning: docs/slo.md).
+#
+#   Availability: 99.9% of API requests succeed (any status below 500) over 30 days.
+#   Latency:      95% of GET /v1/alerts requests finish within 200 ms over 30 days.
+#
+# Alerts use multi-window burn rates (Google SRE Workbook, "Alerting on SLOs"):
+# a burn rate of 14.4 spends 2% of the 30-day error budget in 1 hour, so it pages;
+# 6 over 6 hours spends 5% and opens a ticket. The short window makes the alert
+# stop soon after the problem does.
+
+groups:
+  - name: api-sli
+    rules:
+      # Fraction of requests that failed (5xx), per window. /metrics itself is excluded.
+      - record: api:error_ratio:rate5m
+        expr: |
+          (sum(rate(http_requests_total{route!="/metrics", status=~"5.."}[5m])) or vector(0))
+          / sum(rate(http_requests_total{route!="/metrics"}[5m]))
+      - record: api:error_ratio:rate30m
+        expr: |
+          (sum(rate(http_requests_total{route!="/metrics", status=~"5.."}[30m])) or vector(0))
+          / sum(rate(http_requests_total{route!="/metrics"}[30m]))
+      - record: api:error_ratio:rate1h
+        expr: |
+          (sum(rate(http_requests_total{route!="/metrics", status=~"5.."}[1h])) or vector(0))
+          / sum(rate(http_requests_total{route!="/metrics"}[1h]))
+      - record: api:error_ratio:rate6h
+        expr: |
+          (sum(rate(http_requests_total{route!="/metrics", status=~"5.."}[6h])) or vector(0))
+          / sum(rate(http_requests_total{route!="/metrics"}[6h]))
+
+      # Fraction of GET /v1/alerts slower than 200 ms (0.2 is a histogram bucket edge).
+      - record: api:slow_ratio:rate5m
+        expr: |
+          1 - sum(rate(http_request_duration_seconds_bucket{route="/v1/alerts", method="GET", le="0.2"}[5m]))
+              / sum(rate(http_request_duration_seconds_count{route="/v1/alerts", method="GET"}[5m]))
+      - record: api:slow_ratio:rate30m
+        expr: |
+          1 - sum(rate(http_request_duration_seconds_bucket{route="/v1/alerts", method="GET", le="0.2"}[30m]))
+              / sum(rate(http_request_duration_seconds_count{route="/v1/alerts", method="GET"}[30m]))
+      - record: api:slow_ratio:rate1h
+        expr: |
+          1 - sum(rate(http_request_duration_seconds_bucket{route="/v1/alerts", method="GET", le="0.2"}[1h]))
+              / sum(rate(http_request_duration_seconds_count{route="/v1/alerts", method="GET"}[1h]))
+      - record: api:slow_ratio:rate6h
+        expr: |
+          1 - sum(rate(http_request_duration_seconds_bucket{route="/v1/alerts", method="GET", le="0.2"}[6h]))
+              / sum(rate(http_request_duration_seconds_count{route="/v1/alerts", method="GET"}[6h]))
+
+      - record: api:latency_p95_seconds:rate5m
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{route="/v1/alerts", method="GET"}[5m])))
+
+  - name: api-slo-alerts
+    rules:
+      - alert: ApiAvailabilityFastBurn
+        expr: api:error_ratio:rate1h > (14.4 * 0.001) and api:error_ratio:rate5m > (14.4 * 0.001)
+        labels: {severity: page}
+        annotations:
+          summary: "API is failing {{ $value | humanizePercentage }} of requests (1h)"
+          runbook: "docs/runbook.md#api-returns-5xx"
+      - alert: ApiAvailabilitySlowBurn
+        expr: api:error_ratio:rate6h > (6 * 0.001) and api:error_ratio:rate30m > (6 * 0.001)
+        labels: {severity: ticket}
+        annotations:
+          summary: "API error budget burning at 6x for 6 hours"
+          runbook: "docs/runbook.md#api-returns-5xx"
+      - alert: ApiLatencyFastBurn
+        expr: api:slow_ratio:rate1h > (14.4 * 0.05) and api:slow_ratio:rate5m > (14.4 * 0.05)
+        labels: {severity: page}
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of GET /v1/alerts slower than 200 ms (1h)"
+          runbook: "docs/runbook.md#api-is-slow"
+      - alert: ApiLatencySlowBurn
+        expr: api:slow_ratio:rate6h > (6 * 0.05) and api:slow_ratio:rate30m > (6 * 0.05)
+        labels: {severity: ticket}
+        annotations:
+          summary: "GET /v1/alerts latency budget burning at 6x for 6 hours"
+          runbook: "docs/runbook.md#api-is-slow"
+
+  - name: api-health
+    rules:
+      - alert: ApiDown
+        expr: up{job="api"} == 0
+        for: 2m
+        labels: {severity: page}
+        annotations:
+          summary: "Prometheus cannot scrape the API"
+          runbook: "docs/runbook.md#api-is-down"
+      - alert: DbPoolExhausted
+        expr: increase(db_pool_timeouts_total[5m]) > 0
+        labels: {severity: ticket}
+        annotations:
+          summary: "{{ $value }} requests got 503 because no DB connection freed up (5m)"
+          runbook: "docs/runbook.md#api-returns-503-pool-exhausted"

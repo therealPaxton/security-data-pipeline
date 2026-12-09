@@ -23,6 +23,7 @@ from ..config import Settings
 from ..parsers import parse_auth_log, parse_falco_jsonl
 from . import repository as repo
 from .auth import ApiKeyStore, require_actor
+from .metrics import ApiMetrics
 from .models import AlertDetail, AlertPage, AlertType, AlertUpdate, IngestResult, Severity, Stats
 from .pool import BlockingPool, PoolTimeout
 from .workflow import InvalidTransition, Status
@@ -40,6 +41,7 @@ def create_app(settings: Settings | None = None, keys: ApiKeyStore | None = None
     async def lifespan(app: FastAPI):
         app.state.pool = BlockingPool(1, settings.api_db_pool_size, settings.database_url,
                                      timeout=settings.api_db_pool_timeout)
+        metrics.watch_pool(app.state.pool)
         conn = app.state.pool.getconn()
         try:
             db.apply_schema(conn)
@@ -51,10 +53,13 @@ def create_app(settings: Settings | None = None, keys: ApiKeyStore | None = None
 
     app = FastAPI(
         title="Security Pipeline API",
-        version="4.1.0",
+        version="4.2.0",
         description="Triage alerts produced by the detection pipeline and push logs into it.",
         lifespan=lifespan,
     )
+    metrics = ApiMetrics()
+    app.state.metrics = metrics
+    app.middleware("http")(metrics.middleware)
     actor_dep = require_actor(keys)
     Actor = Annotated[str, Depends(actor_dep)]
 
@@ -75,12 +80,18 @@ def create_app(settings: Settings | None = None, keys: ApiKeyStore | None = None
 
     @app.exception_handler(PoolTimeout)
     async def pool_busy(_: Request, exc: PoolTimeout):
+        metrics.pool_timeouts.inc()
         # Every connection is busy: ask the client to retry rather than failing hard.
         return JSONResponse(status_code=503, content={"detail": str(exc)}, headers={"Retry-After": "1"})
 
     @app.exception_handler(repo.NotFound)
     async def not_found(_: Request, exc: repo.NotFound):
         return JSONResponse(status_code=404, content={"detail": f"alert {exc.args[0]} not found"})
+
+    @app.get("/metrics", tags=["ops"], include_in_schema=False)
+    def prometheus_metrics():
+        """Prometheus scrape target. No API key: keep it on an internal network (see README)."""
+        return metrics.response()
 
     @app.get("/health", tags=["ops"])
     def health(conn: Conn) -> dict:
@@ -146,6 +157,8 @@ def create_app(settings: Settings | None = None, keys: ApiKeyStore | None = None
             raise HTTPException(status_code=413, detail=f"body larger than {MAX_UPLOAD_BYTES} bytes")
         lines = body.decode("utf-8", errors="replace").splitlines()
         result = parse_auth_log(lines) if kind == "auth-log" else parse_falco_jsonl(lines)
+        metrics.ingested.labels(kind, "parsed").inc(len(result.events))
+        metrics.ingested.labels(kind, "skipped").inc(result.skipped)
 
         def work() -> IngestResult:
             pool: BlockingPool = request.app.state.pool

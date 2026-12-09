@@ -1,4 +1,5 @@
 -r requirements.txt
 fastapi>=0.115,<1
 uvicorn[standard]>=0.30,<1
+prometheus-client>=0.20,<1
 secsgem>=0.3,<0.4  # SECS/GEM (HSMS) for the equipment host, LGPL-2.1

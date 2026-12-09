@@ -63,6 +63,16 @@ class AlertFilters:
     until: datetime | None = None
 
 
+def dict_rows(cur) -> list[dict]:
+    """Rows as dicts, built with one zip per row.
+
+    RealDictCursor sets each column with a Python-level __setitem__; on a 50-row page of
+    21 columns that was the largest CPU cost of GET /v1/alerts (see docs/slo.md).
+    """
+    columns = [d.name for d in cur.description]
+    return [dict(zip(columns, row)) for row in cur.fetchall()]
+
+
 def list_alerts(conn: PgConnection, filters: AlertFilters, limit: int, cursor: str | None):
     """Newest first, keyset pagination on (window_start, alert_id).
 
@@ -99,9 +109,9 @@ def list_alerts(conn: PgConnection, filters: AlertFilters, limit: int, cursor: s
         ORDER BY a.window_start DESC, a.alert_id DESC
         LIMIT %(limit)s
     """
-    with conn.cursor(cursor_factory=RealDictCursor) as cur:
+    with conn.cursor() as cur:
         cur.execute(sql, params)
-        rows = cur.fetchall()
+        rows = dict_rows(cur)
     next_cursor = None
     if len(rows) > limit:
         rows = rows[:limit]
