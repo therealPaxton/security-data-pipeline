@@ -16,7 +16,6 @@ from typing import Annotated, Literal
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
 from fastapi.responses import JSONResponse
 from psycopg2.extensions import connection as PgConnection
-from psycopg2.pool import ThreadedConnectionPool
 from starlette.concurrency import run_in_threadpool
 
 from .. import db, detection, loader
@@ -25,6 +24,7 @@ from ..parsers import parse_auth_log, parse_falco_jsonl
 from . import repository as repo
 from .auth import ApiKeyStore, require_actor
 from .models import AlertDetail, AlertPage, AlertType, AlertUpdate, IngestResult, Severity, Stats
+from .pool import BlockingPool, PoolTimeout
 from .workflow import InvalidTransition, Status
 
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
@@ -38,7 +38,8 @@ def create_app(settings: Settings | None = None, keys: ApiKeyStore | None = None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        app.state.pool = ThreadedConnectionPool(1, 10, settings.database_url)
+        app.state.pool = BlockingPool(1, settings.api_db_pool_size, settings.database_url,
+                                     timeout=settings.api_db_pool_timeout)
         conn = app.state.pool.getconn()
         try:
             db.apply_schema(conn)
@@ -59,7 +60,7 @@ def create_app(settings: Settings | None = None, keys: ApiKeyStore | None = None
 
     def get_conn(request: Request) -> Iterator[PgConnection]:
         """One pooled connection per request: commit on success, roll back on error."""
-        pool: ThreadedConnectionPool = request.app.state.pool
+        pool: BlockingPool = request.app.state.pool
         conn = pool.getconn()
         try:
             yield conn
@@ -71,6 +72,11 @@ def create_app(settings: Settings | None = None, keys: ApiKeyStore | None = None
             pool.putconn(conn)
 
     Conn = Annotated[PgConnection, Depends(get_conn)]
+
+    @app.exception_handler(PoolTimeout)
+    async def pool_busy(_: Request, exc: PoolTimeout):
+        # Every connection is busy: ask the client to retry rather than failing hard.
+        return JSONResponse(status_code=503, content={"detail": str(exc)}, headers={"Retry-After": "1"})
 
     @app.exception_handler(repo.NotFound)
     async def not_found(_: Request, exc: repo.NotFound):
@@ -142,7 +148,7 @@ def create_app(settings: Settings | None = None, keys: ApiKeyStore | None = None
         result = parse_auth_log(lines) if kind == "auth-log" else parse_falco_jsonl(lines)
 
         def work() -> IngestResult:
-            pool: ThreadedConnectionPool = request.app.state.pool
+            pool: BlockingPool = request.app.state.pool
             conn = pool.getconn()
             try:
                 if kind == "auth-log":

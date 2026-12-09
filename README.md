@@ -80,6 +80,10 @@ curl -s -X PATCH localhost:8000/v1/alerts/42 -H "X-API-Key: $KEY" -H "Content-Ty
   start with no keys configured, and rejects keys shorter than 16 characters.
 - **Blocking DB work stays off the event loop.** psycopg2 calls run in FastAPI's thread pool, on a
   connection pool with one transaction per request (commit on success, rollback on error).
+- **Bursts wait for a connection instead of failing.** Load testing showed that psycopg2's pool raises
+  at once when more requests than connections arrive: with 40 concurrent requests and 10 connections,
+  30 returned `500`. `api/pool.py` puts a semaphore in front of the pool, so a request waits up to
+  `API_DB_POOL_TIMEOUT_SECONDS` for a connection and only then gets `503` with `Retry-After`.
 - **Safe concurrent startup.** API workers and Airflow apply the schema under a Postgres advisory lock.
   Upgrades from older schema versions use `ADD COLUMN IF NOT EXISTS`.
 - **Upload limits.** Bodies over 5 MB are rejected with `413`, using `Content-Length` before the body is read.
@@ -170,6 +174,25 @@ All rules use `INSERT ... ON CONFLICT DO UPDATE`, so running detection twice nev
   backoff, results cached. Private and reserved IPs are never sent to third parties.
 - **No secrets in code.** Every credential comes from `.env` (git-ignored). Services bind to `127.0.0.1`.
 
+## Performance
+
+Measured with `scripts/benchmark.py` on **simulated data** on one 2-vCPU machine, with PostgreSQL, the
+API and the load generator all on localhost. Full results and method: [docs/benchmark.md](docs/benchmark.md).
+
+| What | Result |
+|---|---|
+| ETL: parse + load 1,000,000 OpenSSH events | 48 s, about **20,800 events/s** |
+| Same files re-ingested 3 times | **0 new rows** each time (idempotent loads) |
+| Brute-force detection over 1M events | **2.1 s** with the composite index; still running after 300 s without it (over 140x) |
+| Page of 50 at row 250,000 of 500,000 alerts | keyset **1.3 ms** vs OFFSET 278 ms (**210x faster**) |
+| `GET /v1/alerts`, one client | p95 **10 ms** |
+| `GET /v1/alerts`, 20 concurrent clients | p95 196 ms, 166 req/s, **0 errors** (30 of 40 failed before the pool fix) |
+
+```bash
+BENCH_DATABASE_URL=postgresql://postgres@localhost/secpipe_bench \
+PYTHONPATH=src python scripts/benchmark.py --out docs/benchmark.md   # drops and recreates the tables
+```
+
 ## Quick start
 
 Requirements: Docker with Compose v2.
@@ -204,7 +227,7 @@ pytest                                    # unit tests only
 TEST_DATABASE_URL=postgresql://... pytest # + integration tests on a real Postgres
 ```
 
-60 tests. Unit tests cover the parsers, the triage state machine, cursors, API-key handling, ALCD decoding, and the
+63 tests, 82% line coverage (`pytest --cov=secpipe`, also reported in CI). Unit tests cover the parsers, the connection pool under bursts, the triage state machine, cursors, API-key handling, ALCD decoding, and the
 threat-intel fallbacks (HTTP is faked). Integration tests run on a real Postgres. They cover the SQL
 detection rules, idempotent ingestion, and the HTTP API end to end through FastAPI's TestClient: auth,
 filters, pagination over every page, triage transitions with the audit trail, the upload limit, and
@@ -223,6 +246,8 @@ detection leaving triage untouched. GitHub Actions runs lint and both suites aga
 | `DETECTION_LOOKBACK_HOURS` | `24` | How far back each detection run looks |
 | `REPUTATION_TTL_HOURS` | `24` | How long threat intel is cached |
 | `GENERATE_SAMPLE_DATA` | `false` | DAG writes simulated logs each run (demo) |
+| `API_DB_POOL_SIZE` | `10` | Database connections per API process |
+| `API_DB_POOL_TIMEOUT_SECONDS` | `5` | How long a request waits for a connection before `503` |
 
 ## Known limitations
 
