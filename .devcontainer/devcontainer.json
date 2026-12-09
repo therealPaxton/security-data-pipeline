@@ -18,8 +18,8 @@
   },
   // First start: create .env with random passwords, install dev tools for tests.
   "postCreateCommand": "bash .devcontainer/setup.sh",
-  // Every start: bring the stack up (the first build takes a few minutes).
-  "postStartCommand": "docker compose up -d --build",
+  // Every start: make ./data writable for Airflow, then bring the stack up.
+  "postStartCommand": "bash .devcontainer/start.sh",
   "customizations": {
     "vscode": { "extensions": ["ms-python.python", "charliermarsh.ruff"] }
   }
