@@ -88,11 +88,11 @@ services:
       context: .
       dockerfile: Dockerfile.api
     command: ["python", "-m", "secpipe.equipment", "sim", "--port", "5000", "--repeat-every", "300"]
-    # The image's HEALTHCHECK probes the API on :8000; the simulator listens on :5000 instead.
+    # The image's HEALTHCHECK probes the API on :8000, which the simulator does not serve. A TCP probe of
+    # :5000 does not work either: the simulator takes one HSMS session at a time and refuses other
+    # connections while the host is connected (and a probe could steal the session while it is not).
     healthcheck:
-      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('localhost', 5000), timeout=2)"]
-      interval: 10s
-      retries: 5
+      disable: true
 
   equipment-host:
     build:
