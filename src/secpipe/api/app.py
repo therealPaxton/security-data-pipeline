@@ -51,7 +51,7 @@ def create_app(settings: Settings | None = None, keys: ApiKeyStore | None = None
 
     app = FastAPI(
         title="Security Pipeline API",
-        version="4.0.0",
+        version="4.1.0",
         description="Triage alerts produced by the detection pipeline and push logs into it.",
         lifespan=lifespan,
     )

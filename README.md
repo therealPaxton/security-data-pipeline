@@ -259,9 +259,13 @@ detection leaving triage untouched. GitHub Actions runs lint and both suites aga
 - Syslog timestamps carry no time zone; they are treated as UTC.
 - A burst that started before the lookback window gets a new `window_start` once its first events age out.
 - API keys have no scopes or expiry yet; every key can read and triage.
+- Performance numbers come from one 2-vCPU machine and simulated data; production hardware and real
+  traffic patterns will give different absolute numbers.
 
 ## Possible next steps
 
+- Kubernetes manifests (Deployment, Service, readiness and liveness probes) and a Prometheus `/metrics`
+  endpoint with latency SLOs
 - Per-key scopes (read-only vs. triage) and key rotation
 - Rate limiting on `/v1/ingest`
 - Webhook or Slack notification when a critical alert is created
