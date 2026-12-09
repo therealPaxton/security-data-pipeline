@@ -1,5 +1,7 @@
 # Security Alert Platform: Detection Pipeline, Equipment Integration + Triage API
 
+![CI](https://github.com/therealPaxton/security-data-pipeline/actions/workflows/ci.yml/badge.svg)
+
 A backend system that turns raw security logs into alerts that analysts can work on.
 
 - **REST API (FastAPI):** push logs over HTTP, list and filter alerts with keyset pagination, and move them
@@ -26,7 +28,7 @@ flowchart LR
     F -- file drop --> I
     A -- POST /v1/ingest --> API
     F -- POST /v1/ingest --> API
-    subgraph Airflow DAG, hourly
+    subgraph AF["Airflow DAG, hourly"]
         I[ingest<br/>parse + dedupe] --> D[detect<br/>SQL rules] --> E[enrich<br/>AbuseIPDB / ip-api]
     end
     API[FastAPI service<br/>API-key auth] <--> P[(PostgreSQL)]
