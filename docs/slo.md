@@ -77,7 +77,7 @@ from the load generator; server-side numbers come from the API's own `/metrics`.
 | Client p50 / p95 | 105 ms / 176 ms |
 | Server time per request (mean, from the histogram) | 60 ms |
 | ...of which waiting for a DB connection (mean) | 28 ms |
-| The keyset query itself | about 1.3 ms (docs/benchmark.md) |
+| The keyset query itself | about 1.3 ms at the time (0.8 ms after the change below; docs/benchmark.md) |
 
 1. The database is not the bottleneck: the query is about 1 ms of a 105 ms request.
 2. **Little's law** explains the client p50: 20 requests in flight ÷ 186 requests/s = 107 ms. Requests

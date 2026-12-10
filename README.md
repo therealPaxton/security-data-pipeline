@@ -12,6 +12,13 @@ A backend system that turns raw security logs into alerts that analysts can work
   into PostgreSQL. SSH brute-force attacks are detected with SQL window functions, and an attack that ends in
   a successful login is escalated to critical. Attacker IPs are enriched with **AbuseIPDB** threat intel.
 - **Dashboard (Grafana):** provisioned automatically, reading through a read-only database role.
+- **Observability and SLOs:** the API exports Prometheus metrics; Prometheus evaluates two SLOs (99.9%
+  availability, 95% of alert pages under 200 ms) with multi-window burn-rate alerts, each linked to a
+  [runbook](docs/runbook.md) section.
+- **Kubernetes:** manifests for the API, PostgreSQL and Prometheus, deployed in CI to a kind cluster and
+  checked end to end, including a rolling restart under traffic with no failed requests.
+- **Batch processing (PySpark):** the same SSH data processed at data-lake scale: validation, Parquet
+  partitioned by day, and the brute-force rule in Spark, tested to give the same alerts as PostgreSQL.
 
 > **About the data.** The repo ships a generator that writes *simulated* logs in the real `auth.log` and
 > Falco JSON formats, so the whole stack runs on a laptop. The parsers do not depend on it: real `auth.log`
@@ -38,6 +45,9 @@ flowchart LR
     E --> P
     P --> G[Grafana<br/>read-only role]
     U[Analyst / SOAR tool] -- GET / PATCH /v1/alerts --> API
+    API -- /metrics --> PR[Prometheus<br/>SLO rules + alerts]
+    PR --> G
+    A -. raw files .-> S[PySpark batch job] --> L[(Parquet lake<br/>by day)]
 ```
 
 ## REST API
@@ -184,6 +194,74 @@ All rules use `INSERT ... ON CONFLICT DO UPDATE`, so running detection twice nev
   backoff, results cached. Private and reserved IPs are never sent to third parties.
 - **No secrets in code.** Every credential comes from `.env` (git-ignored). Services bind to `127.0.0.1`.
 
+## Observability and SLOs
+
+The API exports Prometheus metrics at `GET /metrics`: request counts and a latency histogram per route
+template (bounded labels), DB pool wait time, connections in use and pool rejections, and ingest counts.
+Prometheus scrapes it and evaluates the SLOs in `prometheus/slo_rules.yml`:
+
+| SLO | Target | Alerts |
+|---|---|---|
+| Availability: requests without a 5xx | 99.9% over 30 days | page at 14.4x burn (1 h + 5 m), ticket at 6x (6 h + 30 m) |
+| Latency: `GET /v1/alerts` within 200 ms | 95% over 30 days | same burn-rate pair |
+
+Plus `ApiDown` (no instance can be scraped) and `DbPoolExhausted`. The rules have promtool unit tests in
+CI, every alert links to [docs/runbook.md](docs/runbook.md), and Grafana's **API SLOs** dashboard shows
+both SLIs, p50/p95/p99 and the pool.
+
+[docs/slo.md](docs/slo.md) explains the targets and includes a latency analysis done with these
+metrics: under 20 concurrent clients, client latency matched Little's law while the database query took
+about 1 ms, so requests were queueing behind CPU. A profile pointed at `RealDictCursor` row building;
+switching to plain tuples raised throughput from 186 to 216 req/s and cut p95 from 176 to 154 ms.
+
+One process per container: metrics live in process memory, so the API scales with more containers
+(Kubernetes replicas) rather than more workers in one container, and Prometheus scrapes each instance.
+
+## Kubernetes
+
+`k8s/` deploys the API (2 replicas), PostgreSQL (StatefulSet with a volume) and Prometheus:
+
+```bash
+kind create cluster --name secpipe
+KIND_CLUSTER=secpipe k8s/deploy.sh      # builds and loads the image, creates the Secret, applies k8s/
+kubectl -n secpipe port-forward svc/api 8000:8000
+```
+
+- **Probes:** readiness is `/health` (checks the database), liveness is `/livez` (does not). A database
+  outage takes pods out of the Service instead of restarting them in a loop.
+- **Zero-downtime rollouts:** `maxUnavailable: 0`, a 5 s `preStop` drain, and a PodDisruptionBudget.
+- **Hardening:** non-root, read-only root filesystem, all capabilities dropped, seccomp `RuntimeDefault`.
+- **Prometheus** discovers and scrapes every API pod through the Kubernetes API (namespace-scoped,
+  read-only RBAC), so each pod's counters stay separate; `sum()` in the rules adds them up.
+- **Startup order:** the API retries the database with backoff (`API_DB_STARTUP_TIMEOUT_SECONDS`), so
+  pods become ready when PostgreSQL does instead of crash-looping.
+
+The CI job `kubernetes` creates a kind cluster, deploys, runs `scripts/k8s_smoke_test.py` (ingest,
+detection, metrics, both pods scraped, SLO rules evaluating), then restarts the API while a probe pod
+calls it every 0.2 s: **300 of 300 requests succeeded** during the rollout. It also deletes a pod and
+checks it is replaced.
+
+## Batch processing with PySpark
+
+`src/secpipe/spark_jobs.py` processes raw SSH logs the way large volumes are handled: on a cluster, over files.
+
+1. **Validate** each line with the same regex as the Python parser; rejected lines are written aside, never loaded.
+2. **Transform** to typed columns and UTC timestamps, with the same SHA-256 event hash as the PostgreSQL loader.
+3. **Deduplicate** on the hash and **load** Parquet partitioned by `event_date`; a re-run overwrites only its days.
+4. **Analyse:** an hourly failed-login mart, and the brute-force rule with Spark window functions.
+
+```bash
+pip install -r requirements-spark.txt      # Java 17+ required
+python -m secpipe.spark_jobs --input data/archive --output data/lake
+```
+
+`tests/test_spark_jobs.py` checks that Spark and PostgreSQL find **identical alerts** (entity, severity,
+window, counts) on random data; the CI job `spark` runs it against a real PostgreSQL. On the 1M-event
+benchmark both find the same 14,166 alerts; Spark loads at about 34,800 events/s and stores the 102 MB of
+raw logs in 67 MB of Parquet ([docs/benchmark.md](docs/benchmark.md)). That parity check also caught a
+real bug: PySpark reads naive datetimes as local time, which had shifted the detection window by 8 hours
+on a non-UTC machine.
+
 ## Performance
 
 Measured with `scripts/benchmark.py` on **simulated data** on one 2-vCPU machine, with PostgreSQL, the
@@ -191,12 +269,13 @@ API and the load generator all on localhost. Full results and method: [docs/benc
 
 | What | Result |
 |---|---|
-| ETL: parse + load 1,000,000 OpenSSH events | 48 s, about **20,800 events/s** |
+| ETL: parse + load 1,000,000 OpenSSH events | 48 s, about **20,700 events/s** |
 | Same files re-ingested 3 times | **0 new rows** each time (idempotent loads) |
 | Brute-force detection over 1M events | **2.1 s** with the composite index; still running after 300 s without it (over 140x) |
-| Page of 50 at row 250,000 of 500,000 alerts | keyset **1.3 ms** vs OFFSET 278 ms (**210x faster**) |
-| `GET /v1/alerts`, one client | p95 **10 ms** |
-| `GET /v1/alerts`, 20 concurrent clients | p95 196 ms, 166 req/s, **0 errors** (30 of 40 failed before the pool fix) |
+| Page of 50 at row 250,000 of 500,000 alerts | keyset **0.8 ms** vs OFFSET 247 ms (**296x faster**) |
+| `GET /v1/alerts`, one client | p95 **9 ms** |
+| `GET /v1/alerts`, 20 concurrent clients | p95 **142 ms**, 223 req/s, **0 errors** (30 of 40 failed before the pool fix; 166 req/s before the row-building fix) |
+| PySpark job on the same 1M events | 34,800 events/s into Parquet (102 MB raw -> 67 MB); detection 2.4 s, **same 14,166 alerts as PostgreSQL** |
 
 ```bash
 BENCH_DATABASE_URL=postgresql://postgres@localhost/secpipe_bench \
@@ -220,7 +299,8 @@ make up
 |---|---|
 | API docs | http://localhost:8000/docs |
 | Airflow | http://localhost:8080 (turn on `security_threat_detection_pipeline`) |
-| Grafana | http://localhost:3000 (dashboard **Security > Security Pipeline Overview**) |
+| Grafana | http://localhost:3000 (dashboards **Security Pipeline Overview** and **API SLOs**) |
+| Prometheus | http://localhost:9090 (targets, SLO rules, alerts) |
 
 With `GENERATE_SAMPLE_DATA=true`, each DAG run first writes a fresh batch of simulated logs.
 
@@ -241,11 +321,15 @@ pytest                                    # unit tests only
 TEST_DATABASE_URL=postgresql://... pytest # + integration tests on a real Postgres
 ```
 
-65 tests, 82% line coverage (`pytest --cov=secpipe`, also reported in CI). Unit tests cover the parsers, the connection pool under bursts, the triage state machine, cursors, API-key handling, ALCD decoding, and the
+81 tests (8 of them need PySpark: `pip install -r requirements-spark.txt`), 83% line coverage with all of them. Unit tests cover the parsers, the connection pool under bursts and at startup, the metrics endpoint, the triage state machine, cursors, API-key handling, ALCD decoding, and the
 threat-intel fallbacks (HTTP is faked). Integration tests run on a real Postgres. They cover the SQL
 detection rules, idempotent ingestion, and the HTTP API end to end through FastAPI's TestClient: auth,
 filters, pagination over every page, triage transitions with the audit trail, the upload limit, and
-detection leaving triage untouched. GitHub Actions runs lint and both suites against a Postgres 16 service.
+detection leaving triage untouched. The Spark tests check alert-for-alert parity with the PostgreSQL rule.
+
+GitHub Actions runs four jobs: `test` (lint, unit and integration tests on Postgres 16), `spark` (the
+PySpark tests, also on Postgres), `prometheus-rules` (promtool checks and unit tests of the SLO alerts),
+and `kubernetes` (deploy to kind, smoke test, rolling restart under traffic, pod replacement).
 
 ## Configuration
 
@@ -262,6 +346,7 @@ detection leaving triage untouched. GitHub Actions runs lint and both suites aga
 | `GENERATE_SAMPLE_DATA` | `false` | DAG writes simulated logs each run (demo) |
 | `API_DB_POOL_SIZE` | `10` | Database connections per API process |
 | `API_DB_POOL_TIMEOUT_SECONDS` | `5` | How long a request waits for a connection before `503` |
+| `API_DB_STARTUP_TIMEOUT_SECONDS` | `60` | How long the API retries the database at startup |
 
 ## Known limitations
 
@@ -273,8 +358,8 @@ detection leaving triage untouched. GitHub Actions runs lint and both suites aga
 
 ## Possible next steps
 
-- Kubernetes manifests (Deployment, Service, readiness and liveness probes) and a Prometheus `/metrics`
-  endpoint with latency SLOs
+- Prometheus Operator / Helm chart for the Kubernetes deployment, and Alertmanager routing for the alerts
+- Streaming ingestion (Kafka) into the Spark job for near-real-time detection
 - Per-key scopes (read-only vs. triage) and key rotation
 - Rate limiting on `/v1/ingest`
 - Webhook or Slack notification when a critical alert is created
