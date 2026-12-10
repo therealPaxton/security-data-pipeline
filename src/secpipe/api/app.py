@@ -25,7 +25,7 @@ from . import repository as repo
 from .auth import ApiKeyStore, require_actor
 from .metrics import ApiMetrics
 from .models import AlertDetail, AlertPage, AlertType, AlertUpdate, IngestResult, Severity, Stats
-from .pool import BlockingPool, PoolTimeout
+from .pool import BlockingPool, PoolTimeout, connect_with_retry
 from .workflow import InvalidTransition, Status
 
 MAX_UPLOAD_BYTES = 5 * 1024 * 1024
@@ -39,8 +39,10 @@ def create_app(settings: Settings | None = None, keys: ApiKeyStore | None = None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        app.state.pool = BlockingPool(1, settings.api_db_pool_size, settings.database_url,
-                                     timeout=settings.api_db_pool_timeout)
+        app.state.pool = connect_with_retry(
+            lambda: BlockingPool(1, settings.api_db_pool_size, settings.database_url,
+                                 timeout=settings.api_db_pool_timeout),
+            timeout_s=settings.api_db_startup_timeout)
         metrics.watch_pool(app.state.pool)
         conn = app.state.pool.getconn()
         try:

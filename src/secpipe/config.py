@@ -28,6 +28,7 @@ class Settings:
     equipment_storm_threshold: int = 3
     api_db_pool_size: int = 10
     api_db_pool_timeout: float = 5.0
+    api_db_startup_timeout: float = 60.0
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -50,4 +51,5 @@ class Settings:
             equipment_storm_threshold=int(os.getenv("EQUIPMENT_ALARM_STORM_THRESHOLD", "3")),
             api_db_pool_size=int(os.getenv("API_DB_POOL_SIZE", "10")),
             api_db_pool_timeout=float(os.getenv("API_DB_POOL_TIMEOUT_SECONDS", "5")),
+            api_db_startup_timeout=float(os.getenv("API_DB_STARTUP_TIMEOUT_SECONDS", "60")),
         )

@@ -89,7 +89,10 @@ jobs:
           kind create cluster --name secpipe --wait 120s
           kubectl version
       - name: Deploy
-        run: KIND_CLUSTER=secpipe k8s/deploy.sh
+        run: |
+          KIND_CLUSTER=secpipe k8s/deploy.sh
+          # The API waits for PostgreSQL at startup instead of crashing, so restarts should be 0.
+          kubectl -n secpipe get pods -o custom-columns='POD:.metadata.name,READY:.status.containerStatuses[0].ready,RESTARTS:.status.containerStatuses[0].restartCount'
       - name: Smoke test
         run: |
           kubectl -n secpipe port-forward svc/api 8000:8000 > /tmp/pf-api.log 2>&1 &
@@ -122,7 +125,8 @@ jobs:
       - name: Diagnostics on failure
         if: failure()
         run: |
-          kubectl -n secpipe get all,pvc,events --sort-by=.metadata.creationTimestamp || true
+          kubectl -n secpipe get all,pvc || true
+          kubectl -n secpipe get events --sort-by=.lastTimestamp || true
           kubectl -n secpipe describe pods || true
           kubectl -n secpipe logs -l app=api --tail=100 --prefix || true
           kubectl -n secpipe logs -l app=prometheus --tail=50 || true

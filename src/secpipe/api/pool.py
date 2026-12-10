@@ -13,11 +13,15 @@ which the API turns into 503 + Retry-After so clients back off and retry.
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 
+import psycopg2
 from psycopg2.extensions import connection as PgConnection
 from psycopg2.pool import ThreadedConnectionPool
+
+log = logging.getLogger(__name__)
 
 
 class PoolTimeout(Exception):
@@ -60,3 +64,23 @@ class BlockingPool:
 
     def closeall(self) -> None:
         self._pool.closeall()
+
+
+def connect_with_retry(make_pool, timeout_s: float = 60.0, first_delay_s: float = 0.5, sleep=time.sleep):
+    """Create the pool, retrying while the database is not reachable yet.
+
+    In Docker Compose and Kubernetes the API can start before PostgreSQL accepts connections.
+    Crashing then leaves it to the orchestrator's restart backoff (CrashLoopBackOff); waiting here
+    makes the pod become ready as soon as the database is, and still fails clearly after timeout_s.
+    """
+    deadline = time.monotonic() + timeout_s
+    delay = first_delay_s
+    while True:
+        try:
+            return make_pool()
+        except psycopg2.OperationalError as exc:
+            if time.monotonic() + delay > deadline:
+                raise
+            log.warning("database not reachable yet (%s); retrying in %.1fs", str(exc).strip().splitlines()[0], delay)
+            sleep(delay)
+            delay = min(delay * 2, 5.0)

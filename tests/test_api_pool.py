@@ -3,9 +3,10 @@
 import threading
 import time
 
+import psycopg2
 import pytest
 
-from secpipe.api.pool import BlockingPool, PoolTimeout
+from secpipe.api.pool import BlockingPool, PoolTimeout, connect_with_retry
 
 
 class FakePool:
@@ -72,3 +73,25 @@ def test_failed_getconn_gives_the_slot_back():
     for _ in range(3):  # without releasing the slot, the 2nd call would time out instead
         with pytest.raises(OSError):
             pool.getconn()
+
+
+def test_startup_waits_for_the_database():
+    attempts, sleeps = [], []
+
+    def make_pool():
+        attempts.append(1)
+        if len(attempts) < 4:
+            raise psycopg2.OperationalError("connection refused")
+        return "pool"
+
+    assert connect_with_retry(make_pool, timeout_s=30, sleep=sleeps.append) == "pool"
+    assert len(attempts) == 4
+    assert sleeps == [0.5, 1.0, 2.0]  # exponential backoff
+
+
+def test_startup_gives_up_after_the_timeout():
+    def never():
+        raise psycopg2.OperationalError("connection refused")
+
+    with pytest.raises(psycopg2.OperationalError):
+        connect_with_retry(never, timeout_s=0.2, first_delay_s=0.05)

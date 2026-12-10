@@ -66,8 +66,15 @@ def main() -> None:
         time.sleep(5)
     check(len(pods) >= REPLICAS, f"Prometheus scrapes {len(pods)} API pods separately "
                                  f"({sorted(p['metric'].get('pod', '?') for p in pods)})")
-    total = prom_query('sum(http_requests_total{route="/v1/alerts"})')
-    check(bool(total) and float(total[0]["value"][1]) >= 30, "per-pod counters add up in Prometheus")
+    # The 30+ requests show up once Prometheus has scraped both pods again (every 15 s).
+    deadline, counted = time.time() + 90, 0.0
+    while time.time() < deadline:
+        total = prom_query('sum(http_requests_total{route="/v1/alerts"})')
+        counted = float(total[0]["value"][1]) if total else 0.0
+        if counted >= 31:
+            break
+        time.sleep(5)
+    check(counted >= 31, f"per-pod counters add up in Prometheus ({counted:.0f} requests)")
     rules = httpx.get(f"{PROM}/api/v1/rules", timeout=10).json()["data"]["groups"]
     health = {r["name"]: r["health"] for g in rules for r in g["rules"]}
     check(len(health) >= 15 and all(v == "ok" for v in health.values()),
