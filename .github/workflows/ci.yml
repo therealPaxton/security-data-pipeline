@@ -31,6 +31,32 @@ jobs:
       - run: ruff check .
       - run: pytest -v --cov=secpipe --cov-report=term
 
+  spark:
+    # The PySpark job, including its alert-for-alert parity test against the PostgreSQL rule.
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: secpipe_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U ci -d secpipe_test"
+          --health-interval 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgresql://ci:ci@localhost:5432/secpipe_test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: java -version   # Spark 4 needs Java 17+; the runner image ships it
+      - run: pip install -r requirements-spark.txt pytest
+      - run: pytest -v tests/test_spark_jobs.py
+
   prometheus-rules:
     runs-on: ubuntu-latest
     env:

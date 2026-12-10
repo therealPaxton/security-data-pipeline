@@ -11,3 +11,7 @@ __MACOSX/
 # coverage data
 .coverage
 htmlcov/
+
+# Spark job output
+data/lake/
+spark-warehouse/

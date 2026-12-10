@@ -20,3 +20,26 @@ Method notes:
 * Keyset and OFFSET return the same 50 rows (checked before timing); medians of 9 runs.
 * API latency is measured from the client, with each simulated client following `next_cursor`.
   The load is twice the API's database pool (10 connections), so requests also queue for a connection.
+
+## PySpark job on the same data
+
+Measured 2026-12-09 with `scripts/benchmark_spark.py`: the same 1,000,000 simulated SSH events,
+Spark 4.3.0 in local mode with 2 cores (`local[2]`), Java 21, same 2-vCPU machine.
+
+| What | Result |
+| --- | --- |
+| Session start (JVM) | 5.4 s |
+| Validate + transform + dedupe + write Parquet: 1,000,000 events | 28.8 s, **34,764 events/s** |
+| Storage: raw text vs Parquet (snappy, partitioned by day) | 102 MB -> **67 MB** |
+| Brute-force detection (14,166 alerts), first run / warm | 3.8 s / **2.4 s** |
+| Hourly failed-login mart (24,480 rows) | 1.0 s |
+
+Both engines find the **same 14,166 alerts** on this data (checked alert by alert: entity, severity,
+window, event count, peak failures), and `tests/test_spark_jobs.py` checks the same on three random
+datasets in CI.
+
+How to read it: on 2 cores the two are close. PostgreSQL detection takes 2.1 s and Spark 2.4 s warm,
+and the Postgres load includes index maintenance that the Parquet write does not. What Spark adds is
+that the same code runs on a cluster: more executors split the per-IP windows, while PostgreSQL stays
+one machine. For this project's volume PostgreSQL is the right system of record; the Spark job is the
+path for history too large to keep there.

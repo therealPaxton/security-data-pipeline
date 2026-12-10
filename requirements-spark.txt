@@ -1,0 +1,3 @@
+# Optional: the PySpark batch job (src/secpipe/spark_jobs.py). Needs Java 17 or 21.
+-r requirements.txt
+pyspark>=4.0,<5
